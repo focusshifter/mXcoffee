@@ -20,12 +20,15 @@ firmware. The implementation is split by responsibility:
 `BEAN` is the firmware and simulator default. The top graph shows pressure
 in blue and yield in amber. The lower graph shows flow in green, with vertical
 lines spaced three pixels apart. The time axis expands after 35 seconds.
-Pressure controls the squeeze, flow controls the drops and stream, and the
-cup fills up to 40 g. The numeric readout continues beyond 40 g.
+Pressure controls the piston color and puck expression. Yield drives piston
+travel and cup fill, while flow controls the drops and stream. The cup fills
+up to 40 g. The numeric readout continues beyond 40 g.
 
 The firmware embeds the RGB565 artwork in `assets/skins/bean/`. To regenerate
-it, install `@napi-rs/canvas` and run `node tools/generate_bean.cjs` from the
-repository root. Press S in the simulator to cycle through the skins.
+it, install `@napi-rs/canvas` and run `node tools/generate_bean.cjs` for the
+grid, digits and cup, then `node tools/generate_puck.cjs` for the chamber and
+puck. Run both from the repository root. Press S in the simulator to cycle
+through the skins.
 
 `INSTRUMENT` remains available. The four readings in `src/ui/instrument.rs`
 stay in place throughout the shot. Orange uses the left pressure axis and black

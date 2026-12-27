@@ -19,7 +19,8 @@ const GREEN: Rgb565 = Rgb565::new(0, 58, 20);
 const GREY: Rgb565 = Rgb565::new(18, 37, 21);
 const WHITE: Rgb565 = BEAN.theme.panel_text.render;
 const GRID: &[u8] = include_bytes!("../../assets/skins/bean/grid.rgb565");
-const HANDS: &[u8] = include_bytes!("../../assets/skins/bean/bean.rgb565");
+const CHAMBER: &[u8] = include_bytes!("../../assets/skins/bean/chamber.rgb565");
+const PUCK: &[u8] = include_bytes!("../../assets/skins/bean/puck.rgb565");
 const CUP: &[u8] = include_bytes!("../../assets/skins/bean/cup.rgb565");
 const DIGITS: &[u8] = include_bytes!("../../assets/skins/bean/digits.rgb565");
 
@@ -38,6 +39,7 @@ pub struct BeanHistory {
     step: u32,
     latest: Sample,
     last_ms: u64,
+    released_at: Option<u64>,
     stream: bool,
     fraction: f32,
     drops: [u64; 4],
@@ -59,6 +61,11 @@ impl BeanHistory {
         }
         let dt = now.saturating_sub(self.last_ms).min(200);
         self.last_ms = now;
+        if pressure >= 1000 || self.start.is_none() || session.shot_weight <= 1. {
+            self.released_at = None;
+        } else {
+            self.released_at.get_or_insert(now);
+        }
         let flow = session.flow_rate.max(0.);
         // Hysteresis for a 2.5 mm effective outlet. A detached drop weighs about 40 mg.
         self.stream = if self.stream {
@@ -237,6 +244,92 @@ fn graphs<T: DrawTarget<Color = Rgb565>>(
     Ok(())
 }
 
+fn puck_pose(pressure: i16, now: u64, released: bool) -> usize {
+    if released {
+        return [7, 8, 9, 8][(now / 550 % 4) as usize];
+    }
+    let blink = (now + 1000) % 4000 < 150;
+    match pressure {
+        ..=999 => {
+            if blink {
+                5
+            } else {
+                0
+            }
+        }
+        1000..=3999 => {
+            if blink {
+                6
+            } else {
+                1
+            }
+        }
+        4000..=6999 => 2,
+        7000..=9000 => 3,
+        _ => 4,
+    }
+}
+
+// Match the chamber atlas in tools/generate_puck.cjs.
+const BASKET_Y: i32 = 54;
+const OUTLET_Y: i32 = BASKET_Y + 30;
+const CUP_Y: i32 = 108;
+const STROKE: usize = 28;
+
+fn brew<T: DrawTarget<Color = Rgb565>>(
+    t: &mut T,
+    h: &BeanHistory,
+    now: u64,
+    pressure: i16,
+    grams: f32,
+) -> Result<(), T::Error> {
+    let spent = (grams / 40.).clamp(0., 1.);
+    let mut depth = (STROKE - 3) as f32 * spent + 3. * (pressure as f32 / 2000. + spent).min(1.);
+    // Yield drives travel independently of pressure, including during the taper.
+    let color = if let Some(release) = h.released_at {
+        let u = (now.saturating_sub(release) as f32 / 1250.).min(1.);
+        depth *= 1. - u * u * (3. - 2. * u);
+        4
+    } else {
+        match pressure {
+            ..=4999 => 0,
+            5000..=9999 => 1,
+            10000..=11999 => 2,
+            _ => 3,
+        }
+    };
+    let travel = depth.round() as usize;
+    sprite(
+        t,
+        CHAMBER,
+        color * (STROKE + 1) + travel,
+        233,
+        0,
+        62,
+        BASKET_Y as usize,
+    )?;
+    sprite(
+        t,
+        PUCK,
+        puck_pose(pressure, now, h.released_at.is_some()),
+        221,
+        BASKET_Y,
+        86,
+        31,
+    )?;
+    if color != 4 && travel < STROKE - 5 {
+        for (i, x) in [251, 269, 277, 258].into_iter().enumerate() {
+            let period = 3800 - i as u64 * 400;
+            let phase = (now + i as u64 * 1190) % period;
+            let y = BASKET_Y - 7 - (phase * (STROKE - 5 - travel) as u64 / period) as i32;
+            Circle::with_center(Point::new(x, y), if i < 2 { 3 } else { 2 })
+                .into_styled(PrimitiveStyle::with_stroke(Rgb565::new(16, 52, 31), 1))
+                .draw(t)?;
+        }
+    }
+    Ok(())
+}
+
 fn pour<T: DrawTarget<Color = Rgb565>>(
     t: &mut T,
     h: &BeanHistory,
@@ -245,11 +338,11 @@ fn pour<T: DrawTarget<Color = Rgb565>>(
 ) -> Result<(), T::Error> {
     let p = Point::new;
     if h.stream {
-        for dx in [-1, 1] {
-            draw_m5_line(t, p(264 + dx * 7, 79), p(264, 84), GOLD)?;
-            draw_m5_line(t, p(264 + dx * 3, 82), p(264, 87), GOLD)?;
+        for (row, r) in [6, 4, 2, 1].into_iter().enumerate() {
+            let y = OUTLET_Y + row as i32;
+            draw_m5_line(t, p(264 - r, y), p(264 + r, y), GOLD)?;
         }
-        draw_m5_line(t, p(264, 84), p(264, surface), GOLD)?;
+        draw_m5_line(t, p(264, OUTLET_Y + 4), p(264, surface), GOLD)?;
         let r = (now % 110 / 12) as u32;
         Ellipse::with_center(p(264, surface), Size::new(3 + r * 2, 1 + r / 2))
             .into_styled(PrimitiveStyle::with_stroke(GOLD, 1))
@@ -257,7 +350,10 @@ fn pour<T: DrawTarget<Color = Rgb565>>(
     } else if h.fraction > 0. {
         dot(
             t,
-            p([258, 269, 261, 267][h.next], 82),
+            p(
+                [258, 269, 261, 267][h.next],
+                OUTLET_Y + (h.fraction * 2.) as i32,
+            ),
             1 + (h.fraction * 3.) as u32,
             GOLD,
         )?;
@@ -266,7 +362,7 @@ fn pour<T: DrawTarget<Color = Rgb565>>(
         let age = now.saturating_sub(*start);
         if *start > 0 && age < 180 {
             // 586 pixels per metre, falling from rest under gravity.
-            let y = 85 + (age * age * 2875 / 1000000) as i32;
+            let y = OUTLET_Y + 3 + (age * age * 2875 / 1000000) as i32;
             if y < surface {
                 dot(t, p(x, y), 3, GOLD)?;
             }
@@ -323,17 +419,21 @@ pub(super) fn draw<T: DrawTarget<Color = Rgb565>>(
     } else {
         0
     };
-    let pose = ((pressure as usize + 250) / 500).min(18);
-    let blink = pose <= 10 && (d.now_ms + 1000) % 4000 < 150;
-    sprite(t, HANDS, pose + if blink { 19 } else { 0 }, 213, 0, 102, 84)?;
+    brew(
+        t,
+        h,
+        d.now_ms,
+        pressure,
+        if d.scale_connected { d.shot_weight } else { 0. },
+    )?;
     let grams = if d.scale_connected {
         d.shot_weight.round().clamp(0., 40.) as usize
     } else {
         0
     };
-    sprite(t, CUP, grams, 230, 116, 84, 60)?;
+    sprite(t, CUP, grams, 230, CUP_Y, 84, 60)?;
     if d.scale_connected {
-        pour(t, h, d.now_ms, 165 - (grams * 86 / 100) as i32)?;
+        pour(t, h, d.now_ms, CUP_Y + 49 - (grams * 86 / 100) as i32)?;
     }
     let angle = pressure.min(12000) as f32 * core::f32::consts::PI / 12000.;
     draw_m5_line(
@@ -371,6 +471,50 @@ pub(super) fn draw<T: DrawTarget<Color = Rgb565>>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn puck_faces_follow_pressure_and_include_nine_bar_in_the_sweet_spot() {
+        for (pressure, expected) in [
+            (0, 0),
+            (999, 0),
+            (1000, 1),
+            (3999, 1),
+            (4000, 2),
+            (6999, 2),
+            (7000, 3),
+            (9000, 3),
+            (9001, 4),
+        ] {
+            assert_eq!(puck_pose(pressure, 0, false), expected);
+        }
+        assert_eq!(puck_pose(0, 3000, false), 5);
+        assert_eq!(puck_pose(2000, 3000, false), 6);
+    }
+
+    #[test]
+    fn demo_returns_to_a_fresh_puck_after_the_finished_hold() {
+        use crate::demo::{loop_shot_ms, simulated_pressure_mbar, SimulatedScale, CYCLE_MS};
+        let mut history = BeanHistory::default();
+        let mut session = SessionState::default();
+        let mut scale = SimulatedScale::default();
+        for now in (0..CYCLE_MS).step_by(50) {
+            let shot = loop_shot_ms(now);
+            let pressure = simulated_pressure_mbar(shot);
+            session.update_pressure(pressure, now);
+            session.update_scale(true, scale.update(shot), now);
+            history.update(&session, pressure, now);
+            if now < 32000 {
+                assert!(history.released_at.is_none());
+            }
+            if now >= 34000 {
+                assert!(history.released_at.is_some());
+            }
+        }
+        history.update(&SessionState::default(), 0, CYCLE_MS);
+        assert!(history.released_at.is_none());
+        assert!(!history.stream);
+        assert_eq!(history.drops, [0; 4]);
+    }
 
     #[test]
     fn flow_hatching_stays_on_grid_across_irregular_samples() {
