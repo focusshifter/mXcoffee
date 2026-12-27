@@ -274,6 +274,9 @@ fn puck_pose(pressure: i16, now: u64, released: bool) -> usize {
 const BASKET_Y: i32 = 54;
 const OUTLET_Y: i32 = BASKET_Y + 30;
 const CUP_Y: i32 = 108;
+const CUP_X: i32 = 230;
+const CUP_WIDTH: usize = 84;
+const CUP_HEIGHT: usize = 60;
 const STROKE: usize = 28;
 
 fn brew<T: DrawTarget<Color = Rgb565>>(
@@ -317,14 +320,46 @@ fn brew<T: DrawTarget<Color = Rgb565>>(
         86,
         31,
     )?;
-    if color != 4 && travel < STROKE - 5 {
+    // Keep the entire bubble below the piston and above the back of the rim.
+    let bubble_top = 26 + travel as i32;
+    let bubble_bottom = BASKET_Y - 12;
+    if color != 4 && bubble_top < bubble_bottom {
         for (i, x) in [251, 269, 277, 258].into_iter().enumerate() {
             let period = 3800 - i as u64 * 400;
             let phase = (now + i as u64 * 1190) % period;
-            let y = BASKET_Y - 7 - (phase * (STROKE - 5 - travel) as u64 / period) as i32;
+            let y = bubble_bottom - (phase * (bubble_bottom - bubble_top) as u64 / period) as i32;
             Circle::with_center(Point::new(x, y), if i < 2 { 3 } else { 2 })
                 .into_styled(PrimitiveStyle::with_stroke(Rgb565::new(16, 52, 31), 1))
                 .draw(t)?;
+        }
+    }
+    Ok(())
+}
+
+fn draw_cup<T: DrawTarget<Color = Rgb565>>(
+    t: &mut T,
+    grams: usize,
+    pour_state: Option<&BeanHistory>,
+    now: u64,
+) -> Result<(), T::Error> {
+    sprite(t, CUP, grams, CUP_X, CUP_Y, CUP_WIDTH, CUP_HEIGHT)?;
+    let Some(h) = pour_state else { return Ok(()) };
+    // Match level() in generate_bean.cjs, measured from the sprite's top edge.
+    let surface = CUP_Y + 49 - ((grams * 28 + 20) / 40) as i32;
+    pour(t, h, now, surface)?;
+    // The stream passes in front of the far lip and behind the near one.
+    // Restore only the part of the empty glass touched by drops or ripples.
+    for y in 16..=18 {
+        for x in 23..=45 {
+            let i = 2 * (y * CUP_WIDTH + x);
+            let raw = u16::from_le_bytes([CUP[i], CUP[i + 1]]);
+            if raw != 0 {
+                Pixel(
+                    Point::new(CUP_X + x as i32, CUP_Y + y as i32),
+                    Rgb565::from(RawU16::new(raw)),
+                )
+                .draw(t)?;
+            }
         }
     }
     Ok(())
@@ -399,7 +434,7 @@ fn number<T: DrawTarget<Color = Rgb565>>(
             _ => (b - b'0') as usize,
         };
         sprite(t, DIGITS, column * 12 + digit, x, 197, 19, 32)?;
-        x += if b == b'.' { 7 } else { 18 };
+        x += if b == b'.' { 7 } else { 19 };
     }
     Ok(())
 }
@@ -431,10 +466,7 @@ pub(super) fn draw<T: DrawTarget<Color = Rgb565>>(
     } else {
         0
     };
-    sprite(t, CUP, grams, 230, CUP_Y, 84, 60)?;
-    if d.scale_connected {
-        pour(t, h, d.now_ms, CUP_Y + 49 - (grams * 86 / 100) as i32)?;
-    }
+    draw_cup(t, grams, d.scale_connected.then_some(h), d.now_ms)?;
     let angle = pressure.min(12000) as f32 * core::f32::consts::PI / 12000.;
     draw_m5_line(
         t,
@@ -471,6 +503,79 @@ pub(super) fn draw<T: DrawTarget<Color = Rgb565>>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::fast_framebuffer::FastFrameBuffer;
+
+    #[test]
+    fn glass_outline_survives_every_fill_level_and_ripple() {
+        let mut pixels = vec![BG; 320 * 240];
+        let mut empty = vec![BG; 320 * 240];
+        draw_cup(&mut FastFrameBuffer::new(&mut empty, 320, 240), 0, None, 0).unwrap();
+        let stream = BeanHistory {
+            stream: true,
+            ..Default::default()
+        };
+        for grams in 0..=40 {
+            for state in [None, Some(&stream)] {
+                for now in (0..110).step_by(12) {
+                    draw_cup(
+                        &mut FastFrameBuffer::new(&mut pixels, 320, 240),
+                        grams,
+                        state,
+                        now,
+                    )
+                    .unwrap();
+                    for y in 0..CUP_HEIGHT {
+                        for x in 0..CUP_WIDTH {
+                            let index = (CUP_Y as usize + y) * 320 + CUP_X as usize + x;
+                            // The incoming stream crosses the rear lip only.
+                            if empty[index] != BG && !(state.is_some() && x == 34 && y < 4) {
+                                assert_eq!(
+                                    pixels[index], empty[index],
+                                    "fill {grams}, x {x}, y {y}"
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn readouts_fit_their_columns_and_preserve_the_four_crossbar() {
+        let mut pixels = vec![BG; 320 * 240];
+        for (column, (left, right)) in [(0, 81), (81, 159), (159, 240), (240, 320)]
+            .into_iter()
+            .enumerate()
+        {
+            for value in [
+                None,
+                Some(-99.),
+                Some(-9.9),
+                Some(44.4),
+                Some(99.95),
+                Some(999.),
+            ] {
+                pixels.fill(BG);
+                number(
+                    &mut FastFrameBuffer::new(&mut pixels, 320, 240),
+                    column,
+                    value,
+                )
+                .unwrap();
+                for (i, pixel) in pixels.iter().enumerate() {
+                    if *pixel != BG {
+                        assert!((left..right).contains(&(i % 320)));
+                        assert!((197..229).contains(&(i / 320)));
+                    }
+                }
+                if value == Some(44.4) {
+                    let x = [8, 89, 167, 248][column] + 18;
+                    assert_ne!(pixels[(197 + 21) * 320 + x], BG);
+                }
+            }
+        }
+    }
 
     #[test]
     fn puck_faces_follow_pressure_and_include_nine_bar_in_the_sweet_spot() {

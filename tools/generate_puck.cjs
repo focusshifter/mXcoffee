@@ -55,7 +55,7 @@ function frame(mode,i){
     })
     if(done){
       path('M-4 62Q0 67 4 62',white,1.35)
-      tr(36,51+(i-8),.22,()=>path('M0 4C-10 -3 -3 -7 0 -3C3 -7 10 -3 0 4Z',red,.8,red))
+      tr(35,54+(i-8),.22,()=>path('M0 4C-10 -3 -3 -7 0 -3C3 -7 10 -3 0 4Z',red,.8,red))
     }
     else if(p>9)path('M-5 67Q0 56 5 67Q0 65 -5 67Z',white,1.35,bg)
     else if(p>=7){

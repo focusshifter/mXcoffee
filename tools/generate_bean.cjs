@@ -73,14 +73,21 @@ function frame(mode,i){
      readout(x,183,0,col,unit)
  }
  function cup(){
-  const surface=165-g*.86,r=19+g*.225
+  // Keep the liquid parallel to the tapered glass, with room for both strokes.
+  const level=grams=>165-28*grams/40
+  const radius=y=>20+(168-y)*11/42-3
+  const surface=level(g),r=radius(surface)
   path('M27 129C57 117 50 154 23 156M28 134C49 125 44 149 24 151',white,1.05)
   oval(0,168,20,5,white,1.25,bg,0,pi)
   path('M-31 126L-20 168M31 126L20 168',white,1.3)
   oval(0,126,31,8,white,1.1,bg)
   if(g>.02){
-   line([[-r,surface],[-19,165],[19,165],[r,surface]],coffee,1)
-   for(let k=0;k<g;k+=4)oval(0,165-k*.86,19+k*.244,4.9+k*.064,coffee,.86,null,0,pi)
+   const base=radius(level(0))
+   line([[-r,surface],[-base,165],[base,165],[r,surface]],coffee,1)
+   for(let k=0;k<g;k+=5){
+     const y=level(k),w=radius(y)
+     oval(0,y,w,w*.26,coffee,.86,null,0,pi)
+   }
    oval(0,surface,r,r*.26,coffee,1.25,bg)
   }
   return surface
@@ -139,7 +146,9 @@ function atlas(mode,count,x,y,w,h){
    const pixels=c.getImageData(x,y,w,h).data
    for(let j=0;j<pixels.length;j+=4){
      const rgb=(pixels[j]>>3)<<11|(pixels[j+1]>>2)<<5|(pixels[j+2]>>3)
-     buf.writeUInt16LE(rgb,offset)
+     // Frame zero is the empty glass. Its antialiased rim stays in front.
+     const glass=mode==='cup' && i>0 ? buf.readUInt16LE(j/2) : 0
+     buf.writeUInt16LE(glass || rgb,offset)
      offset+=2
    }
  }
