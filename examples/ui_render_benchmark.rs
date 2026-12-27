@@ -50,6 +50,7 @@ fn benchmark(skin: &Skin) {
                 scale_name: "LFSMART SCALE",
                 shot_time_tenths: 123,
                 pressure_hex: "benchmark",
+                pressure_connected: true,
                 debug_mode: false,
                 last_refresh_ms: 0,
                 last_activity_ms: 0,

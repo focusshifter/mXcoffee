@@ -312,6 +312,11 @@ where
 {
     let font = VlwFont::new(skin.assets.fonts.small).unwrap();
     let mut line: String<64> = String::new();
+    let text_color = if skin.id == super::SkinId::Instrument {
+        skin.theme.panel_text.source
+    } else {
+        skin.theme.splash_text.source
+    };
     write!(
         &mut line,
         "Scale: {}",
@@ -326,7 +331,7 @@ where
         target,
         &line,
         skin.layout.debug_origin,
-        skin.theme.splash_text.source,
+        text_color,
         skin.theme.screen.source,
     )?;
     line.clear();
@@ -335,7 +340,7 @@ where
         target,
         &line,
         skin.layout.debug_origin + Point::new(0, 20),
-        skin.theme.splash_text.source,
+        text_color,
         skin.theme.screen.source,
     )?;
     Ok(())

@@ -44,12 +44,17 @@ where
         )
     };
     if antialias {
-        return draw_antialiased_polyline(target, count, point, color, skin.theme.screen.render);
+        draw_antialiased_polyline(target, count, point, color, skin.theme.screen.render)?;
+        if skin.id != super::SkinId::Instrument {
+            return Ok(());
+        }
     }
 
-    let mut previous = point(0);
+    // Give the yellow dashboard a second solid row for contrast.
+    let offset = Point::new(0, if antialias { -1 } else { 0 });
+    let mut previous = point(0) + offset;
     for index in 1..count {
-        let current = point(index);
+        let current = point(index) + offset;
         draw_m5_line(target, previous, current, color)?;
         previous = current;
     }

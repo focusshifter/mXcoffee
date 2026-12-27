@@ -7,6 +7,7 @@ use super::theme::{
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SkinId {
+    Instrument,
     Classic,
     Workshop,
     Alchemy,
@@ -109,6 +110,29 @@ pub struct AlchemyChrome {
     pub brass_light: SkinColor,
     pub grid: SkinColor,
 }
+
+pub const INSTRUMENT: Skin = Skin {
+    id: SkinId::Instrument,
+    name: "Instrument",
+    theme: Theme {
+        screen: SkinColor::new(255, 208, 0),
+        graph_pressure: SkinColor::new(232, 57, 0),
+        graph_warning: SkinColor::new(8, 8, 4),
+        panel_text: SkinColor::new(26, 27, 25),
+        splash_text: SkinColor::new(236, 235, 228),
+        splash_bean: SkinColor::new(240, 74, 10),
+        ..CLASSIC_THEME
+    },
+    layout: DashboardLayout {
+        graph: super::layout::GraphLayout {
+            plot: super::layout::RectSpec::new(24, 163, 270, 53),
+            clear: super::layout::RectSpec::new(0, 140, 320, 100),
+        },
+        debug_origin: embedded_graphics::geometry::Point::new(12, 151),
+        ..CLASSIC_LAYOUT
+    },
+    ..CLASSIC
+};
 
 pub const CLASSIC: Skin = Skin {
     id: SkinId::Classic,

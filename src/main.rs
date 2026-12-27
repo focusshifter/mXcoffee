@@ -184,6 +184,42 @@ fn read_battery_percentage(i2c: &mut I2cDriver<'_>) -> Result<u8, EspError> {
     Ok(buffer[0])
 }
 
+#[cfg(not(feature = "demo"))]
+fn enable_pressure_port(i2c: &mut I2cDriver<'_>) -> Result<(), EspError> {
+    const INA3221_ADDR: u8 = 0x40;
+    const LDO_CTRL: u8 = 0x90;
+    const BLDO2: u8 = 1 << 5;
+    const BLDO2_VOLTAGE: u8 = 0x97;
+    const MV_3300: u8 = 28; // 500 mV base + 28 × 100 mV
+    let timeout = TickType::new_millis(10).ticks();
+
+    // Match M5Unified's Core2 v1.1 low-battery guard on both INA3221 shunts.
+    let battery = read_battery_percentage(i2c)?;
+    if battery <= 8 || battery > 100 {
+        for reg in [0x01, 0x03] {
+            let mut shunt = [0; 2];
+            i2c.write_read(INA3221_ADDR, &[reg], &mut shunt, timeout)?;
+            if i16::from_be_bytes(shunt) < 0 {
+                println!("Pressure port power inhibited (battery {battery}%)");
+                return Ok(());
+            }
+        }
+    }
+
+    // BLDO2 controls external power. Preserve display and touch rails.
+    let mut ctrl = [0];
+    i2c.write_read(AXP2101_ADDR, &[LDO_CTRL], &mut ctrl, timeout)?;
+    println!(
+        "Pressure port BLDO2 initially enabled: {}",
+        ctrl[0] & BLDO2 != 0
+    );
+    i2c.write(AXP2101_ADDR, &[BLDO2_VOLTAGE, MV_3300], timeout)?;
+    i2c.write(AXP2101_ADDR, &[LDO_CTRL, ctrl[0] | BLDO2], timeout)?;
+    i2c.write_read(AXP2101_ADDR, &[LDO_CTRL], &mut ctrl, timeout)?;
+    println!("Pressure port BLDO2 readback: {}", ctrl[0] & BLDO2 != 0);
+    Ok(())
+}
+
 fn configure_core2_power(i2c: &mut I2cDriver<'_>) -> Result<(), EspError> {
     const DISPLAY_BRIGHTNESS: u8 = 127;
     const REG_DCDC_CTRL: u8 = 0x80;
@@ -383,11 +419,15 @@ fn main() {
     );
 
     #[cfg(not(feature = "demo"))]
+    if let Err(err) = enable_pressure_port(&mut internal_i2c) {
+        println!("Pressure port power setup failed: {err:?}");
+    }
+    #[cfg(not(feature = "demo"))]
     let pressure_i2c = I2cDriver::new(
         peripherals.i2c0,
         gpios.gpio33,
         gpios.gpio32,
-        &I2cConfig::new().baudrate(400_000.Hz()),
+        &I2cConfig::new().baudrate(100_000.Hz()),
     )
     .unwrap();
 
@@ -444,7 +484,7 @@ fn main() {
 
     let mut state = DeviceState::new(now_ms(), bluetooth_enabled);
     let mut last_history_sample_ms = now_ms();
-    #[cfg(feature = "demo")]
+    #[cfg(all(feature = "demo", not(feature = "demo-loop")))]
     let demo_started_ms = now_ms();
     #[cfg(feature = "demo")]
     let mut demo_scale = mxcoffee::demo::SimulatedScale::default();
@@ -479,6 +519,19 @@ fn main() {
     ble_server.start_scale_worker();
 
     let (pressure_tx, pressure_rx) = sync_channel::<PressureSample>(16);
+    #[cfg(feature = "demo-loop")]
+    let demo_started_ms = now_ms();
+    #[cfg(feature = "demo-loop")]
+    let mut demo_cycle = 0;
+    #[cfg(feature = "demo")]
+    let shot_elapsed = move |now: u64| {
+        let elapsed = now.saturating_sub(demo_started_ms);
+        if cfg!(feature = "demo-loop") {
+            mxcoffee::demo::loop_shot_ms(elapsed)
+        } else {
+            elapsed
+        }
+    };
     #[cfg(feature = "demo")]
     std::thread::Builder::new()
         .name("pressure".into())
@@ -486,9 +539,7 @@ fn main() {
         .spawn(move || loop {
             let sampled_at_ms = now_ms();
             let sample = PressureSample {
-                pressure_mbar: mxcoffee::demo::simulated_pressure_mbar(
-                    sampled_at_ms.saturating_sub(demo_started_ms),
-                ),
+                pressure_mbar: mxcoffee::demo::simulated_pressure_mbar(shot_elapsed(sampled_at_ms)),
                 sampled_at_ms,
                 debug_payload: "SIM SIM SIM".into(),
             };
@@ -509,10 +560,18 @@ fn main() {
             let mut pressure_i2c = pressure_i2c;
             let mut pressure_sensor = PressureSensor::new();
             let mut last_error_log_ms = 0;
+            let mut log_next_sample = true;
             loop {
                 let sampled_at_ms = now_ms();
                 match pressure_sensor.read_pressure_mbar(&mut pressure_i2c) {
                     Ok(pressure_mbar) => {
+                        if log_next_sample {
+                            log_next_sample = false;
+                            println!(
+                                "Pressure connected: {pressure_mbar} mbar, raw {}",
+                                pressure_sensor.last_hex_payload()
+                            );
+                        }
                         let sample = PressureSample {
                             pressure_mbar,
                             sampled_at_ms,
@@ -527,6 +586,7 @@ fn main() {
                     }
                     Err(err) if sampled_at_ms.saturating_sub(last_error_log_ms) >= 1_000 => {
                         println!("Pressure read failed: {err:?}");
+                        log_next_sample = true;
                         last_error_log_ms = sampled_at_ms;
                     }
                     Err(_) => {}
@@ -666,6 +726,7 @@ fn main() {
     let mut soak_completed = false;
     let mut pressure = 0i16;
     let mut pressure_hex = String::new();
+    let mut last_pressure_ms = None;
     let mut button_a_pressed_at = None;
     let mut screenshot_requested = false;
     let mut screenshot_at_ms =
@@ -682,8 +743,23 @@ fn main() {
         }
 
         while let Ok(sample) = pressure_rx.try_recv() {
+            #[cfg(feature = "demo-loop")]
+            {
+                let cycle =
+                    sample.sampled_at_ms.saturating_sub(demo_started_ms) / mxcoffee::demo::CYCLE_MS;
+                if cycle != demo_cycle {
+                    demo_cycle = cycle;
+                    state.session = SessionState::default();
+                    demo_scale = mxcoffee::demo::SimulatedScale::default();
+                    pressure_history.fill(0);
+                    weight_history.fill(0);
+                    last_history_sample_ms = sample.sampled_at_ms;
+                    println!("Demo shot {} starting", cycle + 1);
+                }
+            }
             pressure = sample.pressure_mbar;
             pressure_hex = sample.debug_payload;
+            last_pressure_ms = Some(sample.sampled_at_ms);
             #[cfg(feature = "benchmark-soak")]
             soak_stats.record_pressure_sample(sample.sampled_at_ms);
 
@@ -803,11 +879,9 @@ fn main() {
         state.frame_indicator = !state.frame_indicator;
 
         #[cfg(feature = "demo")]
-        state.session.update_scale(
-            true,
-            demo_scale.update(now.saturating_sub(demo_started_ms)),
-            now,
-        );
+        state
+            .session
+            .update_scale(true, demo_scale.update(shot_elapsed(now)), now);
         #[cfg(not(feature = "demo"))]
         let scale = ble_server.scale_snapshot();
         #[cfg(not(feature = "demo"))]
@@ -830,10 +904,20 @@ fn main() {
             }
         }
 
+        let pressure_connected = last_pressure_ms.is_some_and(|t| now.saturating_sub(t) < 500);
+        if !pressure_connected {
+            if let Some(last) = last_pressure_ms.take() {
+                state.session.pause_timer(last);
+                state.last_pressure = None;
+                pressure_hex.clear();
+                pressure = 0;
+            }
+        }
         if now.saturating_sub(last_history_sample_ms) >= HISTORY_SAMPLE_INTERVAL_MS {
             last_history_sample_ms = now;
             pressure_history.rotate_left(1);
-            pressure_history[PRESSURE_HISTORY_LEN - 1] = pressure;
+            pressure_history[PRESSURE_HISTORY_LEN - 1] =
+                if pressure_connected { pressure } else { 0 };
             weight_history.rotate_left(1);
             weight_history[PRESSURE_HISTORY_LEN - 1] =
                 (state.session.shot_weight * 10.0).clamp(0.0, i16::MAX as f32) as i16;
@@ -870,6 +954,7 @@ fn main() {
             scale_name,
             shot_time_tenths,
             pressure_hex: &pressure_hex,
+            pressure_connected,
             debug_mode: state.debug_mode,
             last_refresh_ms: state.last_refresh_ms,
             last_activity_ms: state.last_activity_ms,
@@ -1141,6 +1226,7 @@ fn run_display_benchmarks<SPI, DC, CS>(
             scale_name: "LFSMART SCALE",
             shot_time_tenths: iteration as u64,
             pressure_hex: "01 02 03",
+            pressure_connected: true,
             debug_mode: false,
             last_refresh_ms: iteration as u64 * 20,
             last_activity_ms: 0,

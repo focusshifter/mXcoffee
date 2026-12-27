@@ -55,7 +55,13 @@ impl SessionState {
             } else {
                 self.accumulate_timer(now_ms);
             }
-        } else if self.timer_running {
+        } else {
+            self.pause_timer(now_ms);
+        }
+    }
+
+    pub fn pause_timer(&mut self, now_ms: u64) {
+        if self.timer_running {
             self.accumulate_timer(now_ms);
             self.timer_running = false;
         }
@@ -123,6 +129,17 @@ impl SessionState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pressure_loss_pauses_until_samples_resume() {
+        let mut state = SessionState::default();
+        state.update_pressure(8000, 100);
+        state.update_pressure(8000, 350);
+        state.pause_timer(350);
+        assert_eq!(state.current_shot_duration_ms(900), 250);
+        state.update_pressure(8000, 1000);
+        assert_eq!(state.current_shot_duration_ms(1100), 350);
+    }
 
     #[test]
     fn pressure_starts_accumulates_and_stops_timer() {

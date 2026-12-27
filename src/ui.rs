@@ -4,12 +4,13 @@ use embedded_graphics::primitives::PrimitiveStyle;
 
 mod dashboard;
 mod graph;
+mod instrument;
 pub mod layout;
 pub mod skin;
 mod splash;
 pub mod theme;
 
-pub use skin::{Skin, SkinId, ALCHEMY, CLASSIC, LCARS, NGE, WORKSHOP};
+pub use skin::{Skin, SkinId, ALCHEMY, CLASSIC, INSTRUMENT, LCARS, NGE, WORKSHOP};
 
 #[cfg(any(
     all(feature = "alchemy-skin", feature = "nge-skin"),
@@ -28,7 +29,7 @@ pub const DEFAULT_SKIN: &Skin = &NGE;
 #[cfg(feature = "lcars-skin")]
 pub const DEFAULT_SKIN: &Skin = &LCARS;
 #[cfg(not(any(feature = "alchemy-skin", feature = "nge-skin", feature = "lcars-skin")))]
-pub const DEFAULT_SKIN: &Skin = &CLASSIC;
+pub const DEFAULT_SKIN: &Skin = &INSTRUMENT;
 
 use dashboard::{
     draw_debug_overlay, draw_graph_background, draw_panel_frames, draw_panel_values,
@@ -56,6 +57,7 @@ pub struct UiData<'a> {
     pub scale_name: &'a str,
     pub shot_time_tenths: u64,
     pub pressure_hex: &'a str,
+    pub pressure_connected: bool,
     pub debug_mode: bool,
     pub last_refresh_ms: u64,
     pub last_activity_ms: u64,
@@ -95,10 +97,7 @@ pub fn draw_main_screen_with_skin<T>(
 where
     T: DrawTarget<Color = Rgb565>,
 {
-    target.clear(skin.theme.screen.render)?;
-    draw_skin_backdrop(target, skin)?;
-    draw_panel_frames(target, skin)?;
-    draw_skin_assets(target, skin)?;
+    initialize_main_screen_with_skin(target, skin)?;
     draw_main_screen_retained_with_skin(target, data, skin)
 }
 
@@ -114,6 +113,9 @@ where
     T: DrawTarget<Color = Rgb565>,
 {
     target.clear(skin.theme.screen.render)?;
+    if skin.id == SkinId::Instrument {
+        return Ok(());
+    }
     draw_skin_backdrop(target, skin)?;
     draw_panel_frames(target, skin)?;
     draw_skin_assets(target, skin)
@@ -134,6 +136,9 @@ pub fn draw_main_screen_retained_with_skin<T>(
 where
     T: DrawTarget<Color = Rgb565>,
 {
+    if skin.id == SkinId::Instrument {
+        return instrument::draw(target, &data, skin);
+    }
     // Each framebuffer preserves its static background between full-screen uploads.
     // This region covers both graphs and any previous debug overlay.
     skin.layout
@@ -260,6 +265,7 @@ mod tests {
             scale_name: "LFSMART SCALE",
             shot_time_tenths: 123,
             pressure_hex: "reference",
+            pressure_connected: true,
             debug_mode: false,
             last_refresh_ms: 0,
             last_activity_ms: 0,
@@ -356,6 +362,56 @@ mod tests {
     }
 
     #[test]
+    fn espresso_illustration_tracks_flow_and_yield_independently() {
+        let render = |connected, flow, grams| {
+            let mut data = reference_data(&[], &[], &[], false);
+            data.scale_connected = connected;
+            data.flow_rate = flow;
+            data.shot_weight = grams;
+            let mut frame = vec![Rgb565::BLACK; WIDTH as usize * HEIGHT as usize];
+            draw_main_screen_with_skin(
+                &mut FastFrameBuffer::new(&mut frame, WIDTH as usize, HEIGHT as usize),
+                data,
+                &INSTRUMENT,
+            )
+            .unwrap();
+            let orange = INSTRUMENT.theme.graph_pressure.render;
+            let filled = |x: usize, y: usize| frame[y * WIDTH as usize + x] == orange;
+            (filled(144, 85), filled(160, 125), filled(160, 108))
+        };
+        assert_eq!(render(true, 1.4, 29.), (true, true, false));
+        assert_eq!(render(true, 0., 29.), (false, true, false));
+        assert_eq!(render(true, 0., 75.), (false, true, true));
+        assert_eq!(render(false, 1.4, 75.), (false, false, false));
+    }
+
+    #[test]
+    fn instrument_hides_stale_samples_but_shows_connected_zero() {
+        let render = |connected, sample| {
+            let history = [sample; HISTORY_LEN];
+            let times = [0; HISTORY_LEN];
+            let mut data = reference_data(&history, &history, &times, false);
+            data.pressure_connected = connected;
+            data.scale_connected = connected;
+            data.last_pressure = sample;
+            data.shot_weight = sample as f32 / 1000.;
+            data.flow_rate = sample as f32 / 1000.;
+            let mut pixels = vec![Rgb565::BLACK; WIDTH as usize * HEIGHT as usize];
+            draw_main_screen_with_skin(
+                &mut FastFrameBuffer::new(&mut pixels, WIDTH as usize, HEIGHT as usize),
+                data,
+                &INSTRUMENT,
+            )
+            .unwrap();
+            pixels
+        };
+        let offline = render(false, 0);
+        assert_eq!(offline, render(false, 8500));
+        let values = 26 * WIDTH as usize..60 * WIDTH as usize;
+        assert_ne!(offline[values.clone()], render(true, 0)[values]);
+    }
+
+    #[test]
     fn reference_dashboard_uses_all_cpp_layout_regions() {
         let mut pressure = [0; HISTORY_LEN];
         let mut weight = [0; HISTORY_LEN];
@@ -363,7 +419,7 @@ mod tests {
         build_reference_histories(&mut pressure, &mut weight, &mut times);
         let mut pixels = [Rgb565::BLACK; WIDTH as usize * HEIGHT as usize];
         let mut target = FastFrameBuffer::new(&mut pixels, WIDTH as usize, HEIGHT as usize);
-        draw_main_screen(
+        draw_main_screen_with_skin(
             &mut target,
             UiData {
                 pressure_history: &pressure,
@@ -378,6 +434,7 @@ mod tests {
                 scale_name: "LFSMART SCALE",
                 shot_time_tenths: 123,
                 pressure_hex: "reference",
+                pressure_connected: true,
                 debug_mode: false,
                 last_refresh_ms: 0,
                 last_activity_ms: 0,
@@ -387,6 +444,7 @@ mod tests {
                 frame_indicator: Some(true),
                 antialias_graph: false,
             },
+            &CLASSIC,
         )
         .unwrap();
         let theme = CLASSIC.theme;

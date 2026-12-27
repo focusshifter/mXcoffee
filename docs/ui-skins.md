@@ -17,15 +17,31 @@ firmware. The implementation is split by responsibility:
 - `src/ui/graph.rs`: curves, antialiasing, line rasterization, and pressure bar;
 - `src/ui/splash.rs`: splash composition.
 
-`CLASSIC` remains the firmware default. The older functions without a skin
-argument delegate to it, so firmware behavior cannot change merely because a
-new skin is added.
+`INSTRUMENT` is the firmware default. The four readings in `src/ui/instrument.rs`
+stay in place throughout the shot. Orange uses the left pressure axis and black
+uses the right yield axis. The puck compresses with pressure, stream width
+tracks positive flow, and the cup fills from 0 to 60 g. Missing inputs show
+dashes. After 500 ms without
+pressure samples the timer pauses at the last valid sample. The simulator
+starts on this dashboard and cycles through the other designs with S.
+Use `--instrument --aa` in the reference renderer and add `--offline` to
+preview disconnected inputs.
+
+Build with `--features demo-loop` to repeat the simulated extraction every
+40 seconds, including a one-second lead-in and a hold at final weight.
+This mode replaces physical pressure and scale readings until a normal build
+is flashed. To capture a cycle on the host, pipe the renderer to FFmpeg.
+
+```sh
+cargo +stable run --target x86_64-unknown-linux-gnu --example render_shot |
+  ffmpeg -f rawvideo -pixel_format rgb565le -video_size 320x240 -framerate 30 -i - \
+    -vf 'scale=1280:960:flags=neighbor,format=yuv420p' -c:v libx264 -crf 14 -movflags +faststart shot.mp4
+```
 
 Build with `--features alchemy-skin` to select Alchemy as the firmware default,
 `--features nge-skin` for the NGE-inspired telemetry skin, or
 `--features lcars-skin` for the LCARS-inspired control surface. The skin
 features are mutually exclusive.
-without changing the normal production configuration.
 
 ## Theme Colors
 

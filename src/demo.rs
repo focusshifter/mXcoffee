@@ -9,6 +9,12 @@ const PEAK_MBAR: u64 = 9_000;
 const END_MBAR: u64 = 6_000;
 const FLOW_SCALE: f32 = 0.1995;
 
+pub const CYCLE_MS: u64 = 40_000;
+
+pub fn loop_shot_ms(elapsed_ms: u64) -> u64 {
+    (elapsed_ms % CYCLE_MS).saturating_sub(1_000)
+}
+
 pub fn simulated_pressure_mbar(elapsed_ms: u64) -> i16 {
     let pressure = match elapsed_ms {
         0..PREINFUSION_RAMP_MS => {
@@ -79,6 +85,15 @@ pub fn simulated_flow_grams_per_second(elapsed_ms: u64) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn loop_holds_then_restarts_with_an_empty_second() {
+        assert_eq!(loop_shot_ms(39_999), 38_999);
+        assert_eq!(loop_shot_ms(40_000), 0);
+        assert_eq!(loop_shot_ms(41_000), 0);
+        assert_eq!(simulated_pressure_mbar(loop_shot_ms(46_000)), 2_000);
+        assert_eq!(simulated_pressure_mbar(loop_shot_ms(47_000)), 9_000);
+    }
 
     #[test]
     fn follows_cpp_simulated_shot_phases() {

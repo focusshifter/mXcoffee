@@ -17,7 +17,10 @@ fn main() {
     let render_splash = arguments.iter().any(|argument| argument == "--splash");
     let render_debug = arguments.iter().any(|argument| argument == "--debug");
     let render_antialias = arguments.iter().any(|argument| argument == "--aa");
-    let skin = if arguments.iter().any(|argument| argument == "--lcars") {
+    let offline = arguments.iter().any(|arg| arg == "--offline");
+    let skin = if arguments.iter().any(|arg| arg == "--instrument") {
+        &mxcoffee::ui::INSTRUMENT
+    } else if arguments.iter().any(|argument| argument == "--lcars") {
         &LCARS
     } else if arguments.iter().any(|argument| argument == "--nge") {
         &NGE
@@ -32,6 +35,20 @@ fn main() {
     let mut weight = [0; HISTORY_LEN];
     let mut times = [0; HISTORY_LEN];
     build_reference_histories(&mut pressure, &mut weight, &mut times);
+    let instrument = skin.id == mxcoffee::ui::SkinId::Instrument;
+    let shot_ms = if arguments.iter().any(|arg| arg == "--idle") {
+        0
+    } else {
+        23_400u64
+    };
+    if instrument {
+        let mut scale = mxcoffee::demo::SimulatedScale::default();
+        for i in 0..HISTORY_LEN {
+            let elapsed = shot_ms.saturating_sub(u64::from(times[HISTORY_LEN - 1] - times[i]));
+            pressure[i] = mxcoffee::demo::simulated_pressure_mbar(elapsed);
+            weight[i] = (scale.update(elapsed) * 10.).round() as i16;
+        }
+    }
 
     let mut pixels = vec![Rgb565::BLACK; WIDTH as usize * HEIGHT as usize];
     let mut target = FastFrameBuffer::new(&mut pixels, WIDTH as usize, HEIGHT as usize);
@@ -44,21 +61,40 @@ fn main() {
                 pressure_history: &pressure,
                 weight_history_tenths: &weight,
                 history_times_ms: &times,
-                last_pressure: 8_400,
+                last_pressure: if instrument {
+                    pressure[HISTORY_LEN - 1]
+                } else {
+                    8_400
+                },
                 max_sensor_pressure: 20_000,
-                shot_weight: 21.8,
-                flow_rate: 1.0,
+                shot_weight: if instrument {
+                    weight[HISTORY_LEN - 1] as f32 / 10.
+                } else {
+                    21.8
+                },
+                flow_rate: if instrument {
+                    mxcoffee::demo::simulated_flow_grams_per_second(shot_ms)
+                } else {
+                    1.0
+                },
                 bluetooth_on: true,
-                scale_connected: true,
+                scale_connected: !offline,
                 scale_name: "LFSMART SCALE",
-                shot_time_tenths: 123,
+                shot_time_tenths: if offline {
+                    0
+                } else if instrument {
+                    shot_ms / 100
+                } else {
+                    123
+                },
+                pressure_connected: !offline,
                 pressure_hex: "reference",
                 debug_mode: render_debug,
                 last_refresh_ms: 0,
                 last_activity_ms: 0,
                 now_ms: 0,
                 auto_off_timeout_ms: 600_000,
-                timer_running: true,
+                timer_running: !offline && shot_ms > 0,
                 frame_indicator: None,
                 antialias_graph: render_debug || render_antialias,
             },

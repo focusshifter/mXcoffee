@@ -16,7 +16,7 @@ const SHOT_CYCLE_MS: u64 = 40_000;
 
 fn main() {
     let mut window = Window::new(
-        &window_title(&CLASSIC, true),
+        &window_title(mxcoffee::ui::DEFAULT_SKIN, true),
         WIDTH as usize,
         HEIGHT as usize,
         WindowOptions {
@@ -48,7 +48,7 @@ fn main() {
     let mut bluetooth = true;
     let mut antialias = true;
     let mut panel_preview = true;
-    let mut skin = &CLASSIC;
+    let mut skin = mxcoffee::ui::DEFAULT_SKIN;
     let mut frame_indicator = false;
     let mut static_screen_initialized = false;
 
@@ -72,7 +72,8 @@ fn main() {
                 SkinId::Workshop => &ALCHEMY,
                 SkinId::Alchemy => &NGE,
                 SkinId::Nge => &LCARS,
-                SkinId::Lcars => &CLASSIC,
+                SkinId::Lcars => &mxcoffee::ui::INSTRUMENT,
+                SkinId::Instrument => &CLASSIC,
             };
             static_screen_initialized = false;
             window.set_title(&window_title(skin, panel_preview));
@@ -161,6 +162,7 @@ fn main() {
                     scale_name: "SimScale",
                     shot_time_tenths: session.current_shot_duration_ms(shot_ms) / 100,
                     pressure_hex: "SIM",
+                    pressure_connected: true,
                     debug_mode: debug,
                     last_refresh_ms: shot_ms,
                     last_activity_ms: 0,
