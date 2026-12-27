@@ -476,6 +476,7 @@ fn main() {
     FreeRtos::delay_ms(120);
 
     let mut touch_buttons = TouchButtons::new();
+    let mut bean_history = mxcoffee::ui::BeanHistory::default();
     let mut pressure_history = [0i16; PRESSURE_HISTORY_LEN];
     let mut weight_history = [0i16; PRESSURE_HISTORY_LEN];
     let history_times = core::array::from_fn::<_, PRESSURE_HISTORY_LEN, _>(|index| {
@@ -941,7 +942,9 @@ fn main() {
 
         let max_sensor_pressure = 20_000;
 
+        bean_history.update(&state.session, pressure, now);
         let ui_data = UiData {
+            bean_history: Some(&bean_history),
             pressure_history: &pressure_history,
             weight_history_tenths: &weight_history,
             history_times_ms: &history_times,
@@ -1214,6 +1217,7 @@ fn run_display_benchmarks<SPI, DC, CS>(
         history.rotate_left(1);
         history[PRESSURE_HISTORY_LEN - 1] = ((iteration * 97) % 10_000) as i16;
         let data = UiData {
+            bean_history: None,
             pressure_history: &history,
             weight_history_tenths: &weight_history,
             history_times_ms: &history_times,

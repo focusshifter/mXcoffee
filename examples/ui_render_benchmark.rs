@@ -38,6 +38,7 @@ fn benchmark(skin: &Skin) {
         draw_main_screen_retained_with_skin(
             &mut FastFrameBuffer::new(&mut pixels, WIDTH as usize, HEIGHT as usize),
             UiData {
+                bean_history: None,
                 pressure_history: &pressure,
                 weight_history_tenths: &weight,
                 history_times_ms: &times,

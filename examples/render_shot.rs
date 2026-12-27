@@ -12,6 +12,7 @@ fn main() -> io::Result<()> {
     let mut out = BufWriter::new(io::stdout().lock());
     let mut pixels = vec![Rgb565::BLACK; (WIDTH * HEIGHT) as usize];
     let mut bytes = vec![0; 2 * pixels.len()];
+    let mut bean_history = mxcoffee::ui::BeanHistory::default();
     let mut session = SessionState::default();
     let mut scale = SimulatedScale::default();
     let mut pressure = [0; HISTORY_LEN];
@@ -33,9 +34,11 @@ fn main() -> io::Result<()> {
             pressure[HISTORY_LEN - 1] = sample;
             weight[HISTORY_LEN - 1] = (session.shot_weight * 10.) as i16;
         }
+        bean_history.update(&session, sample, now);
         draw_main_screen(
             &mut FastFrameBuffer::new(&mut pixels, WIDTH as usize, HEIGHT as usize),
             UiData {
+                bean_history: Some(&bean_history),
                 pressure_history: &pressure,
                 weight_history_tenths: &weight,
                 history_times_ms: &times,

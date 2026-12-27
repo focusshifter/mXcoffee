@@ -2,6 +2,9 @@ use embedded_graphics::pixelcolor::Rgb565;
 use embedded_graphics::prelude::*;
 use embedded_graphics::primitives::PrimitiveStyle;
 
+mod bean;
+pub use bean::BeanHistory;
+pub use skin::BEAN;
 mod dashboard;
 mod graph;
 mod instrument;
@@ -29,7 +32,7 @@ pub const DEFAULT_SKIN: &Skin = &NGE;
 #[cfg(feature = "lcars-skin")]
 pub const DEFAULT_SKIN: &Skin = &LCARS;
 #[cfg(not(any(feature = "alchemy-skin", feature = "nge-skin", feature = "lcars-skin")))]
-pub const DEFAULT_SKIN: &Skin = &INSTRUMENT;
+pub const DEFAULT_SKIN: &Skin = &BEAN;
 
 use dashboard::{
     draw_debug_overlay, draw_graph_background, draw_panel_frames, draw_panel_values,
@@ -45,6 +48,7 @@ pub const HISTORY_LEN: usize = 160;
 pub const GRAPH_WINDOW_MS: u32 = 30_000;
 
 pub struct UiData<'a> {
+    pub bean_history: Option<&'a BeanHistory>,
     pub pressure_history: &'a [i16],
     pub weight_history_tenths: &'a [i16],
     pub history_times_ms: &'a [u32],
@@ -113,7 +117,7 @@ where
     T: DrawTarget<Color = Rgb565>,
 {
     target.clear(skin.theme.screen.render)?;
-    if skin.id == SkinId::Instrument {
+    if matches!(skin.id, SkinId::Instrument | SkinId::Bean) {
         return Ok(());
     }
     draw_skin_backdrop(target, skin)?;
@@ -136,6 +140,9 @@ pub fn draw_main_screen_retained_with_skin<T>(
 where
     T: DrawTarget<Color = Rgb565>,
 {
+    if skin.id == SkinId::Bean {
+        return bean::draw(target, &data, skin);
+    }
     if skin.id == SkinId::Instrument {
         return instrument::draw(target, &data, skin);
     }
@@ -253,6 +260,7 @@ mod tests {
         frame_indicator: bool,
     ) -> UiData<'a> {
         UiData {
+            bean_history: None,
             pressure_history: pressure,
             weight_history_tenths: weight,
             history_times_ms: times,
@@ -422,6 +430,7 @@ mod tests {
         draw_main_screen_with_skin(
             &mut target,
             UiData {
+                bean_history: None,
                 pressure_history: &pressure,
                 weight_history_tenths: &weight,
                 history_times_ms: &times,

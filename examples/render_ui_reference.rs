@@ -58,6 +58,7 @@ fn main() {
         draw_main_screen_with_skin(
             &mut target,
             UiData {
+                bean_history: None,
                 pressure_history: &pressure,
                 weight_history_tenths: &weight,
                 history_times_ms: &times,

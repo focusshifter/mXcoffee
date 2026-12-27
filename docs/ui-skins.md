@@ -17,13 +17,22 @@ firmware. The implementation is split by responsibility:
 - `src/ui/graph.rs`: curves, antialiasing, line rasterization, and pressure bar;
 - `src/ui/splash.rs`: splash composition.
 
-`INSTRUMENT` is the firmware default. The four readings in `src/ui/instrument.rs`
+`BEAN` is the firmware and simulator default. The top graph shows pressure
+in blue and yield in amber. The lower graph shows flow in green, with vertical
+lines spaced three pixels apart. The time axis expands after 35 seconds.
+Pressure controls the squeeze, flow controls the drops and stream, and the
+cup fills up to 40 g. The numeric readout continues beyond 40 g.
+
+The firmware embeds the RGB565 artwork in `assets/skins/bean/`. To regenerate
+it, install `@napi-rs/canvas` and run `node tools/generate_bean.cjs` from the
+repository root. Press S in the simulator to cycle through the skins.
+
+`INSTRUMENT` remains available. The four readings in `src/ui/instrument.rs`
 stay in place throughout the shot. Orange uses the left pressure axis and black
 uses the right yield axis. The puck compresses with pressure, stream width
 tracks positive flow, and the cup fills from 0 to 60 g. Missing inputs show
-dashes. After 500 ms without
-pressure samples the timer pauses at the last valid sample. The simulator
-starts on this dashboard and cycles through the other designs with S.
+dashes. After 500 ms without pressure samples the timer pauses at the last
+valid sample.
 Use `--instrument --aa` in the reference renderer and add `--offline` to
 preview disconnected inputs.
 

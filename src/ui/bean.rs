@@ -1,0 +1,427 @@
+use super::{
+    graph::{draw_antialiased_polyline, draw_m5_line},
+    Skin, UiData, BEAN,
+};
+use crate::session::SessionState;
+use core::fmt::Write;
+use embedded_graphics::{
+    mono_font::{ascii::FONT_6X10, MonoTextStyle},
+    pixelcolor::{raw::RawU16, Rgb565},
+    prelude::*,
+    primitives::{Circle, Ellipse, PrimitiveStyle, Rectangle},
+    text::Text,
+};
+
+const BG: Rgb565 = BEAN.theme.screen.render;
+const BLUE: Rgb565 = BEAN.theme.graph_pressure.render;
+const GOLD: Rgb565 = BEAN.theme.splash_bean.render;
+const GREEN: Rgb565 = Rgb565::new(0, 58, 20);
+const GREY: Rgb565 = Rgb565::new(18, 37, 21);
+const WHITE: Rgb565 = BEAN.theme.panel_text.render;
+const GRID: &[u8] = include_bytes!("../../assets/skins/bean/grid.rgb565");
+const HANDS: &[u8] = include_bytes!("../../assets/skins/bean/bean.rgb565");
+const CUP: &[u8] = include_bytes!("../../assets/skins/bean/cup.rgb565");
+const DIGITS: &[u8] = include_bytes!("../../assets/skins/bean/digits.rgb565");
+
+#[derive(Default, Clone, Copy)]
+struct Sample {
+    ms: u32,
+    pressure: i16,
+    grams: f32,
+    flow: f32,
+}
+
+#[derive(Default)]
+pub struct BeanHistory {
+    start: Option<u64>,
+    samples: Vec<Sample>,
+    step: u32,
+    latest: Sample,
+    last_ms: u64,
+    stream: bool,
+    fraction: f32,
+    drops: [u64; 4],
+    next: usize,
+}
+
+impl BeanHistory {
+    pub fn update(&mut self, session: &SessionState, pressure: i16, now: u64) {
+        if self.start != session.shot_start_ms || now < self.last_ms {
+            let mut samples = core::mem::take(&mut self.samples);
+            samples.clear();
+            *self = Self {
+                samples,
+                start: session.shot_start_ms,
+                step: 180,
+                last_ms: now,
+                ..Self::default()
+            };
+        }
+        let dt = now.saturating_sub(self.last_ms).min(200);
+        self.last_ms = now;
+        let flow = session.flow_rate.max(0.);
+        // Hysteresis for a 2.5 mm effective outlet. A detached drop weighs about 40 mg.
+        self.stream = if self.stream {
+            flow > 0.61
+        } else {
+            flow >= 0.72
+        };
+        if self.stream || flow == 0. {
+            self.fraction = 0.;
+        } else {
+            self.fraction += flow * dt as f32 / 40.;
+            while self.fraction >= 1. {
+                self.fraction -= 1.;
+                self.drops[self.next] = now - (self.fraction * 40. / flow) as u64;
+                self.next = (self.next + 1) % 4;
+            }
+        }
+        let Some(start) = self.start else { return };
+        let ms = now.saturating_sub(start) as u32;
+        if self.samples.is_empty() {
+            self.samples.reserve(200);
+            self.samples.push(Sample::default());
+        }
+        if !session.timer_running
+            && pressure <= 0
+            && flow == 0.
+            && self.latest.pressure <= 0
+            && self.latest.flow == 0.
+        {
+            return;
+        }
+        self.latest = Sample {
+            ms,
+            pressure,
+            grams: session.shot_weight,
+            flow,
+        };
+        if ms >= self.samples.last().unwrap().ms + self.step {
+            // Keep the whole shot on screen, including preinfusion, on longer pulls.
+            if self.samples.len() == 200 {
+                for i in 1..100 {
+                    self.samples[i] = self.samples[i * 2];
+                }
+                self.samples.truncate(100);
+                self.step *= 2;
+            }
+            self.samples.push(self.latest);
+        }
+    }
+}
+
+fn sprite<T: DrawTarget<Color = Rgb565>>(
+    t: &mut T,
+    bytes: &[u8],
+    index: usize,
+    x: i32,
+    y: i32,
+    w: usize,
+    h: usize,
+) -> Result<(), T::Error> {
+    let len = w * h * 2;
+    let pixels = bytes[index * len..(index + 1) * len]
+        .chunks_exact(2)
+        .map(|b| Rgb565::from(RawU16::new(u16::from_le_bytes([b[0], b[1]]))));
+    t.fill_contiguous(
+        &Rectangle::new(Point::new(x, y), Size::new(w as u32, h as u32)),
+        pixels,
+    )
+}
+
+fn dot<T: DrawTarget<Color = Rgb565>>(
+    t: &mut T,
+    at: Point,
+    size: u32,
+    col: Rgb565,
+) -> Result<(), T::Error> {
+    Circle::with_center(at, size)
+        .into_styled(PrimitiveStyle::with_fill(col))
+        .draw(t)
+}
+
+// Anchor the hatching to the plot even when samples share or skip pixel columns.
+fn flow_bars<E>(
+    points: impl IntoIterator<Item = Point>,
+    mut bar: impl FnMut(Point) -> Result<(), E>,
+) -> Result<(), E> {
+    let mut points = points.into_iter();
+    let Some(mut a) = points.next() else {
+        return Ok(());
+    };
+    let mut x = 20 + ((a.x - 20).max(0) + 2) / 3 * 3;
+    for b in points {
+        let width = b.x - a.x;
+        while width > 0 && x <= b.x {
+            let y = (a.y * (b.x - x) + b.y * (x - a.x) + width / 2) / width;
+            if y < 152 {
+                bar(Point::new(x, y))?;
+            }
+            x += 3;
+        }
+        a = b;
+    }
+    Ok(())
+}
+
+fn graphs<T: DrawTarget<Color = Rgb565>>(
+    t: &mut T,
+    d: &UiData,
+    h: &BeanHistory,
+) -> Result<(), T::Error> {
+    let step = h.latest.ms.div_ceil(35000).max(1) * 5;
+    let x = |ms: u32| 19 + ((ms as u64 * 177 + 3500 * step as u64) / (7000 * step as u64)) as i32;
+    for i in 0..=7 {
+        let mut label = heapless::String::<16>::new();
+        write!(label, "{}{}", i * step, if i == 7 { "s" } else { "" }).unwrap();
+        let col = if i * step * 1000 <= h.latest.ms {
+            WHITE
+        } else {
+            GREY
+        };
+        Text::new(
+            &label,
+            Point::new(x(i * step * 1000) - label.len() as i32 * 3, 168),
+            MonoTextStyle::new(&FONT_6X10, col),
+        )
+        .draw(t)?;
+    }
+    if h.samples.is_empty() {
+        return Ok(());
+    }
+    let end = x(h.latest.ms);
+    for y in (9..154).step_by(3) {
+        Pixel(Point::new(end, y), GREY).draw(t)?;
+    }
+    for i in 0..4 {
+        draw_m5_line(
+            t,
+            Point::new(end - 3 + i, 5 + i),
+            Point::new(end + 3 - i, 5 + i),
+            WHITE,
+        )?;
+    }
+    let n = h.samples.len();
+    for (k, col) in [BLUE, GOLD, GREEN].into_iter().enumerate() {
+        if !(if k == 0 {
+            d.pressure_connected
+        } else {
+            d.scale_connected
+        }) {
+            continue;
+        }
+        let point = |i: usize| {
+            let s = if i == n { h.latest } else { h.samples[i] };
+            let y = match k {
+                0 => 110 - (s.pressure.clamp(0, 12000) as i32 + 62) / 125,
+                1 => 110 - (s.grams.clamp(0., 40.) * 2.4 + 0.5) as i32,
+                _ => 153 - (s.flow.clamp(0., 2.) * 16. + 0.5) as i32,
+            };
+            Point::new(x(s.ms), y)
+        };
+        if k == 2 {
+            flow_bars((0..=n).map(point), |p| {
+                draw_m5_line(t, p, Point::new(p.x, 152), Rgb565::new(2, 20, 9))
+            })?;
+        }
+        if d.antialias_graph {
+            draw_antialiased_polyline(t, n + 1, point, col, BG)?;
+        } else {
+            for i in 1..=n {
+                draw_m5_line(t, point(i - 1), point(i), col)?;
+            }
+        }
+        dot(t, point(n), 7, BG)?;
+        dot(t, point(n), 5, col)?;
+    }
+    Ok(())
+}
+
+fn pour<T: DrawTarget<Color = Rgb565>>(
+    t: &mut T,
+    h: &BeanHistory,
+    now: u64,
+    surface: i32,
+) -> Result<(), T::Error> {
+    let p = Point::new;
+    if h.stream {
+        for dx in [-1, 1] {
+            draw_m5_line(t, p(264 + dx * 7, 79), p(264, 84), GOLD)?;
+            draw_m5_line(t, p(264 + dx * 3, 82), p(264, 87), GOLD)?;
+        }
+        draw_m5_line(t, p(264, 84), p(264, surface), GOLD)?;
+        let r = (now % 110 / 12) as u32;
+        Ellipse::with_center(p(264, surface), Size::new(3 + r * 2, 1 + r / 2))
+            .into_styled(PrimitiveStyle::with_stroke(GOLD, 1))
+            .draw(t)?;
+    } else if h.fraction > 0. {
+        dot(
+            t,
+            p([258, 269, 261, 267][h.next], 82),
+            1 + (h.fraction * 3.) as u32,
+            GOLD,
+        )?;
+    }
+    for (start, x) in h.drops.iter().zip([258, 269, 261, 267]) {
+        let age = now.saturating_sub(*start);
+        if *start > 0 && age < 180 {
+            // 586 pixels per metre, falling from rest under gravity.
+            let y = 85 + (age * age * 2875 / 1000000) as i32;
+            if y < surface {
+                dot(t, p(x, y), 3, GOLD)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn number<T: DrawTarget<Color = Rgb565>>(
+    t: &mut T,
+    column: usize,
+    value: Option<f32>,
+) -> Result<(), T::Error> {
+    let mut x = [8, 89, 167, 248][column];
+    let mut buf = heapless::String::<8>::new();
+    if let Some(v) = value {
+        let v = v.clamp(-99., 999.);
+        let tenths = (v.abs() * 10.).round() as u32;
+        if v < 0. && tenths > 0 {
+            buf.push('-').unwrap();
+        }
+        if v >= 99.95 || v <= -9.95 {
+            write!(buf, "{}", (tenths + 5) / 10).unwrap();
+        } else {
+            write!(buf, "{}.{}", tenths / 10, tenths % 10).unwrap();
+        }
+    } else {
+        buf.push_str("--").unwrap();
+    }
+    for b in buf.bytes() {
+        let digit = match b {
+            b'.' => 10,
+            b'-' => 11,
+            _ => (b - b'0') as usize,
+        };
+        sprite(t, DIGITS, column * 12 + digit, x, 197, 19, 32)?;
+        x += if b == b'.' { 7 } else { 18 };
+    }
+    Ok(())
+}
+
+pub(super) fn draw<T: DrawTarget<Color = Rgb565>>(
+    t: &mut T,
+    d: &UiData,
+    skin: &Skin,
+) -> Result<(), T::Error> {
+    sprite(t, GRID, 0, 0, 0, 320, 196)?;
+    t.fill_solid(&Rectangle::new(Point::new(0, 196), Size::new(320, 44)), BG)?;
+    let empty = BeanHistory::default();
+    let h = d.bean_history.unwrap_or(&empty);
+    graphs(t, d, h)?;
+    let pressure = if d.pressure_connected {
+        d.last_pressure.max(0)
+    } else {
+        0
+    };
+    let pose = ((pressure as usize + 250) / 500).min(18);
+    let blink = pose <= 10 && (d.now_ms + 1000) % 4000 < 150;
+    sprite(t, HANDS, pose + if blink { 19 } else { 0 }, 213, 0, 102, 84)?;
+    let grams = if d.scale_connected {
+        d.shot_weight.round().clamp(0., 40.) as usize
+    } else {
+        0
+    };
+    sprite(t, CUP, grams, 230, 116, 84, 60)?;
+    if d.scale_connected {
+        pour(t, h, d.now_ms, 165 - (grams * 86 / 100) as i32)?;
+    }
+    let angle = pressure.min(12000) as f32 * core::f32::consts::PI / 12000.;
+    draw_m5_line(
+        t,
+        Point::new(124, 190),
+        Point::new(
+            124 - (angle.cos() * 4.).round() as i32,
+            190 - (angle.sin() * 4.).round() as i32,
+        ),
+        BLUE,
+    )?;
+    number(t, 0, Some(d.shot_time_tenths as f32 / 10.))?;
+    number(
+        t,
+        1,
+        d.pressure_connected.then_some(pressure as f32 / 1000.),
+    )?;
+    number(t, 2, d.scale_connected.then_some(d.shot_weight))?;
+    number(t, 3, d.scale_connected.then_some(d.flow_rate))?;
+    if d.pressure_hex.starts_with("SIM") {
+        Text::new(
+            "DEMO",
+            Point::new(288, 11),
+            MonoTextStyle::new(&FONT_6X10, GREY),
+        )
+        .draw(t)?;
+    }
+    if d.debug_mode {
+        t.fill_solid(&Rectangle::new(Point::new(0, 0), Size::new(213, 173)), BG)?;
+        super::draw_debug_overlay(t, d, skin)?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn flow_hatching_stays_on_grid_across_irregular_samples() {
+        let p = Point::new;
+        let mut bars = Vec::new();
+        flow_bars(
+            [p(19, 148), p(21, 144), p(21, 142), p(26, 132), p(30, 136)],
+            |b| {
+                bars.push(b);
+                Ok::<_, ()>(())
+            },
+        )
+        .unwrap();
+        assert_eq!(bars, [p(20, 146), p(23, 138), p(26, 132), p(29, 135)]);
+    }
+
+    #[test]
+    fn drops_transition_to_a_stream_with_hysteresis() {
+        let mut h = BeanHistory::default();
+        let mut session = SessionState::default();
+        session.update_pressure(2000, 100);
+        session.flow_rate = 0.4;
+        h.update(&session, 2000, 100);
+        h.update(&session, 2000, 210);
+        assert!(h.drops[0] > 0);
+        assert!(!h.stream);
+        for (ms, flow, expected) in [
+            (300, 0.7, false),
+            (400, 0.75, true),
+            (500, 0.65, true),
+            (600, 0.6, false),
+        ] {
+            session.flow_rate = flow;
+            h.update(&session, 2000, ms);
+            assert_eq!(h.stream, expected);
+        }
+    }
+
+    #[test]
+    fn long_shots_retain_the_start_and_reset_with_the_session() {
+        let mut h = BeanHistory::default();
+        let mut session = SessionState::default();
+        for ms in (0..=120_000).step_by(100) {
+            session.update_pressure(6000, ms);
+            h.update(&session, 6000, ms);
+        }
+        assert_eq!(h.samples[0].ms, 0);
+        assert!(h.samples.len() <= 200);
+        assert_eq!(h.latest.ms, 120_000);
+        h.update(&SessionState::default(), 0, 120_100);
+        assert!(h.samples.is_empty());
+        assert_eq!(h.latest.ms, 0);
+    }
+}

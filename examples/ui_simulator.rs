@@ -39,6 +39,7 @@ fn main() {
     let history_times = core::array::from_fn::<_, HISTORY_LEN, _>(|index| {
         (30_000usize * index).div_ceil(HISTORY_LEN) as u32
     });
+    let mut bean_history = mxcoffee::ui::BeanHistory::default();
     let mut session = SessionState::default();
     let mut scale = SimulatedScale::default();
     let mut cycle_started = Instant::now();
@@ -73,7 +74,8 @@ fn main() {
                 SkinId::Alchemy => &NGE,
                 SkinId::Nge => &LCARS,
                 SkinId::Lcars => &mxcoffee::ui::INSTRUMENT,
-                SkinId::Instrument => &CLASSIC,
+                SkinId::Instrument => &mxcoffee::ui::BEAN,
+                SkinId::Bean => &CLASSIC,
             };
             static_screen_initialized = false;
             window.set_title(&window_title(skin, panel_preview));
@@ -133,6 +135,7 @@ fn main() {
             let weight = scale.update(shot_ms);
             session.update_pressure(pressure, shot_ms);
             session.update_scale(true, weight, shot_ms);
+            bean_history.update(&session, pressure, shot_ms);
 
             if shot_ms.saturating_sub(last_history_ms) >= HISTORY_INTERVAL_MS {
                 last_history_ms = shot_ms;
@@ -150,6 +153,7 @@ fn main() {
             draw_main_screen_retained_with_skin(
                 &mut target,
                 UiData {
+                    bean_history: Some(&bean_history),
                     pressure_history: &pressure_history,
                     weight_history_tenths: &weight_history,
                     history_times_ms: &history_times,
