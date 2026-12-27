@@ -7,10 +7,6 @@ scale reports weight.
 
 ![Simulated shot with pressure, yield and flow graphs beside the puck and cup](docs/shot-preview.png)
 
-**Status** — The Rust dashboard and USB demo have been tested on a Core2.
-Live pressure and scale readings still need verification on a connected
-machine. The screenshot uses simulated data.
-
 ## Hardware
 
 - M5Stack Core2 v1.1 - [AliExpress](https://aliexpress.com/item/1005006246734313.html)
@@ -104,15 +100,3 @@ cargo +stable run --locked --target x86_64-unknown-linux-gnu --example ui_simula
 ```
 
 See [UI skins and video capture](docs/ui-skins.md) and [firmware rollback](docs/rollback.md).
-
-## CI and releases
-
-Pushes to `rust-revival` and `main`, pull requests, manual runs and `v*` tags
-run [the firmware workflow](.github/workflows/rust_ci.yml). CI checks formatting,
-runs host tests, lints the firmware with each skin separately and builds the
-benchmark, demo and normal variants. Only the normal build is packaged.
-
-Run `bash scripts/package-firmware.sh` with the ESP environment loaded to
-create the same files locally under `target/firmware/`. Pushing a `v*` tag
-on a verified Rust revision publishes a GitHub Release after both jobs pass.
-Branch pushes produce test artifacts without publishing a release.
