@@ -30,6 +30,15 @@ function frame(mode,i){
     path('M-29 41V46C-29 51 29 51 29 46V41',white,1.2,bg)
     oval(0,41,29,4.5,white,1.2,bg)
     oval(0,42,r,2.4,coffee,1.15,bg)
+    // Fixed metal chamber, shown in cutaway behind the moving piston.
+    path('M-25.5 5C-25.5 0 25.5 0 25.5 5','#596279',.9)
+    for(const side of [-1,1]){
+      const x=side*25.5
+      line([[x,5],[x,40.5]],'#9198b0',1.1)
+      line([[x,6],[x,13]],white)
+      line([[x,35],[x,40]],white)
+    }
+    path('M-25.5 5Q-25.5 6.5 -19 7M25.5 5Q25.5 6.5 19 7',white,1)
     if(!done && y<36.9){
       const top=y+4, h=42-top
       const tint=c.createLinearGradient(-23,0,23,0)

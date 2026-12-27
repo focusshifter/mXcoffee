@@ -82,13 +82,15 @@ function frame(mode,i){
   path('M-31 126L-20 168M31 126L20 168',white,1.3)
   oval(0,126,31,8,white,1.1,bg)
   if(g>.02){
-   const base=radius(level(0))
-   line([[-r,surface],[-base,165],[base,165],[r,surface]],coffee,1)
-   for(let k=0;k<g;k+=5){
-     const y=level(k),w=radius(y)
-     oval(0,y,w,w*.26,coffee,.86,null,0,pi)
-   }
-   oval(0,surface,r,r*.26,coffee,1.25,bg)
+   const bottom=level(0),base=radius(bottom),h=r*.26
+   const body=new Path2D()
+   body.moveTo(-r,surface)
+   body.lineTo(-base,bottom)
+   body.ellipse(0,bottom,base,base*.26,0,pi,0,true)
+   body.lineTo(r,surface)
+   ink(body,coffee,.75,'#58270f')
+   oval(0,surface,r,h,coffee,1.15,'#ae541c')
+   oval(0,surface,r-1.4,h-1.25,'#ffb961',.85,'#71300e')
   }
   return surface
  }

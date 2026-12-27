@@ -8,7 +8,7 @@ use embedded_graphics::{
     mono_font::{ascii::FONT_6X10, MonoTextStyle},
     pixelcolor::{raw::RawU16, Rgb565},
     prelude::*,
-    primitives::{Circle, Ellipse, PrimitiveStyle, Rectangle},
+    primitives::{Circle, PrimitiveStyle, Rectangle},
     text::Text,
 };
 
@@ -320,17 +320,58 @@ fn brew<T: DrawTarget<Color = Rgb565>>(
         86,
         31,
     )?;
-    // Keep the entire bubble below the piston and above the back of the rim.
-    let bubble_top = 26 + travel as i32;
-    let bubble_bottom = BASKET_Y - 12;
-    if color != 4 && bubble_top < bubble_bottom {
-        for (i, x) in [251, 269, 277, 258].into_iter().enumerate() {
-            let period = 3800 - i as u64 * 400;
-            let phase = (now + i as u64 * 1190) % period;
-            let y = bubble_bottom - (phase * (bubble_bottom - bubble_top) as u64 / period) as i32;
-            Circle::with_center(Point::new(x, y), if i < 2 { 3 } else { 2 })
-                .into_styled(PrimitiveStyle::with_stroke(Rgb565::new(16, 52, 31), 1))
-                .draw(t)?;
+    if color != 4 {
+        bubbles(t, now, travel)?;
+    }
+    Ok(())
+}
+
+// Rise at a fixed speed in screen space. The piston masks each path without
+// rescaling it, and each bubble wraps while completely outside the water.
+fn bubbles<T: DrawTarget<Color = Rgb565>>(
+    t: &mut T,
+    now: u64,
+    travel: usize,
+) -> Result<(), T::Error> {
+    let top = 24 + travel as i32;
+    let bottom = BASKET_Y - 11;
+    if top > bottom {
+        return Ok(());
+    }
+    for (i, x) in [251, 269, 277, 258].into_iter().enumerate() {
+        let period = 3400 - i as u64 * 350;
+        let rise = ((now + i as u64 * 1190) % period) * 26 * 256 / period;
+        let center = bottom + 3 - (rise >> 8) as i32;
+        let frac = (rise & 255) as u32;
+        // Interpolate adjacent pixel rows so even a two-pixel bubble moves smoothly.
+        let rows: &[[u32; 3]] = if i < 2 {
+            &[
+                [0, 0, 0],
+                [0, 255, 0],
+                [255, 0, 255],
+                [0, 255, 0],
+                [0, 0, 0],
+            ]
+        } else {
+            &[[0, 0, 0], [160, 160, 0], [160, 160, 0], [0, 0, 0]]
+        };
+        for (j, pair) in rows.windows(2).enumerate() {
+            let y = center - 2 + j as i32;
+            if !(top..=bottom).contains(&y) {
+                continue;
+            }
+            for k in 0..3 {
+                let a = (pair[0][k] * (256 - frac) + pair[1][k] * frac) >> 8;
+                if a < 8 {
+                    continue;
+                }
+                let col = Rgb565::new(
+                    (1 + a * 15 / 255) as u8,
+                    (8 + a * 44 / 255) as u8,
+                    (6 + a * 25 / 255) as u8,
+                );
+                Pixel(Point::new(x + k as i32 - 1, y), col).draw(t)?;
+            }
         }
     }
     Ok(())
@@ -348,7 +389,7 @@ fn draw_cup<T: DrawTarget<Color = Rgb565>>(
     let surface = CUP_Y + 49 - ((grams * 28 + 20) / 40) as i32;
     pour(t, h, now, surface)?;
     // The stream passes in front of the far lip and behind the near one.
-    // Restore only the part of the empty glass touched by drops or ripples.
+    // Restore only the part of the empty glass touched by drops or the stream.
     for y in 16..=18 {
         for x in 23..=45 {
             let i = 2 * (y * CUP_WIDTH + x);
@@ -378,10 +419,6 @@ fn pour<T: DrawTarget<Color = Rgb565>>(
             draw_m5_line(t, p(264 - r, y), p(264 + r, y), GOLD)?;
         }
         draw_m5_line(t, p(264, OUTLET_Y + 4), p(264, surface), GOLD)?;
-        let r = (now % 110 / 12) as u32;
-        Ellipse::with_center(p(264, surface), Size::new(3 + r * 2, 1 + r / 2))
-            .into_styled(PrimitiveStyle::with_stroke(GOLD, 1))
-            .draw(t)?;
     } else if h.fraction > 0. {
         dot(
             t,
@@ -488,7 +525,7 @@ pub(super) fn draw<T: DrawTarget<Color = Rgb565>>(
     if d.pressure_hex.starts_with("SIM") {
         Text::new(
             "DEMO",
-            Point::new(288, 11),
+            Point::new(293, 11),
             MonoTextStyle::new(&FONT_6X10, GREY),
         )
         .draw(t)?;
@@ -506,7 +543,33 @@ mod tests {
     use crate::fast_framebuffer::FastFrameBuffer;
 
     #[test]
-    fn glass_outline_survives_every_fill_level_and_ripple() {
+    fn bubbles_enter_at_the_bottom_and_exit_at_the_piston() {
+        for travel in [0, 7, 15, 19, 28] {
+            let mut pixels = vec![BG; 320 * 48];
+            let mut last = [None; 4];
+            for now in (0..7000).step_by(33) {
+                pixels.fill(BG);
+                bubbles(&mut FastFrameBuffer::new(&mut pixels, 320, 48), now, travel).unwrap();
+                for (i, x) in [251, 269, 277, 258].into_iter().enumerate() {
+                    let current = (0..48).find(|&y| {
+                        pixels[y * 320 + x - 1..=y * 320 + x + 1]
+                            .iter()
+                            .any(|&c| c != BG)
+                    });
+                    match (last[i], current) {
+                        (None, Some(y)) if now > 0 => assert_eq!(y, 43),
+                        (Some(y), None) => assert_eq!(y, 24 + travel),
+                        (Some(a), Some(b)) => assert!(b <= a && a - b <= 1),
+                        _ => {}
+                    }
+                    last[i] = current;
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn glass_outline_survives_every_fill_level_and_pour() {
         let mut pixels = vec![BG; 320 * 240];
         let mut empty = vec![BG; 320 * 240];
         draw_cup(&mut FastFrameBuffer::new(&mut empty, 320, 240), 0, None, 0).unwrap();
@@ -514,9 +577,13 @@ mod tests {
             stream: true,
             ..Default::default()
         };
+        let drip = BeanHistory {
+            drops: [100; 4],
+            ..Default::default()
+        };
         for grams in 0..=40 {
-            for state in [None, Some(&stream)] {
-                for now in (0..110).step_by(12) {
+            for state in [None, Some(&stream), Some(&drip)] {
+                for now in (100..280).step_by(6) {
                     draw_cup(
                         &mut FastFrameBuffer::new(&mut pixels, 320, 240),
                         grams,
@@ -528,7 +595,9 @@ mod tests {
                         for x in 0..CUP_WIDTH {
                             let index = (CUP_Y as usize + y) * 320 + CUP_X as usize + x;
                             // The incoming stream crosses the rear lip only.
-                            if empty[index] != BG && !(state.is_some() && x == 34 && y < 4) {
+                            if empty[index] != BG
+                                && !(state.is_some() && (27..=40).contains(&x) && y < 4)
+                            {
                                 assert_eq!(
                                     pixels[index], empty[index],
                                     "fill {grams}, x {x}, y {y}"
